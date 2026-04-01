@@ -91,7 +91,9 @@ impl WindowInner {
 
                 // Close the window if in non-parented mode
                 if let Some(ns_window) = self.ns_window.take() {
-                    ns_window.close();
+                    if !ns_window.is_null() {
+                        ns_window.close();
+                    }
                 }
 
                 // Ensure that the NSView is detached from the parent window
