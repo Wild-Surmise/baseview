@@ -33,6 +33,7 @@ pub(super) const BASEVIEW_STATE_IVAR: &str = "baseview_state";
 extern "C" {
     static NSWindowDidBecomeKeyNotification: id;
     static NSWindowDidResignKeyNotification: id;
+    static NSWindowDidChangeOcclusionStateNotification: id;
 }
 
 macro_rules! add_simple_mouse_class_method {
@@ -123,6 +124,7 @@ pub(super) unsafe fn create_view(window_options: &WindowOpenOptions) -> id {
 
     register_notification(view, NSWindowDidBecomeKeyNotification, nil);
     register_notification(view, NSWindowDidResignKeyNotification, nil);
+    register_notification(view, NSWindowDidChangeOcclusionStateNotification, nil);
 
     let _: id = msg_send![
         view,
@@ -532,19 +534,41 @@ extern "C" fn handle_notification(this: &Object, _cmd: Sel, notification: id) {
     unsafe {
         let state = WindowState::from_view(this);
 
-        // The subject of the notication, in this case an NSWindow object.
+        // The subject of the notification, in this case an NSWindow object.
         let notification_object: id = msg_send![notification, object];
 
         // The NSWindow object associated with our NSView.
         let window: id = msg_send![this, window];
 
+        // Filter to notifications for our window. (`object: nil` on
+        // `register_notification` makes us observe every window's
+        // notifications; we only care about ours.)
+        if notification_object != window {
+            return;
+        }
+
+        let name: id = msg_send![notification, name];
+
+        // Occlusion state changed. Update the flag read by `trigger_frame`
+        // so the 15ms timer skips painting when the window is hidden /
+        // covered, preventing draw-call backlogs under macOS App Nap.
+        let is_occlusion: BOOL = msg_send![name, isEqualToString: NSWindowDidChangeOcclusionStateNotification];
+        if is_occlusion == YES {
+            // 1 << 1 == NSWindowOcclusionStateVisible
+            let state_bits: NSUInteger = msg_send![window, occlusionState];
+            let visible = (state_bits & (1 << 1)) != 0;
+            state.is_occluded.set(!visible);
+            state.occlusion_synced.set(true);
+            return;
+        }
+
+        // Otherwise it's a key-window focus notification.
         let first_responder: id = msg_send![window, firstResponder];
 
-        // Only trigger focus events if the NSWindow that's being notified about is our window,
-        // and if the window's first responder is our NSView.
+        // Only trigger focus events if the window's first responder is our NSView.
         // If the first responder isn't our NSView, the focus events will instead be triggered
         // by the becomeFirstResponder and resignFirstResponder methods on the NSView itself.
-        if notification_object == window && first_responder == this as *const Object as id {
+        if first_responder == this as *const Object as id {
             let is_key_window: BOOL = msg_send![window, isKeyWindow];
             state.trigger_event(Event::Window(if is_key_window == YES {
                 WindowEvent::Focused

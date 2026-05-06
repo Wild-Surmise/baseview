@@ -9,7 +9,7 @@ use cocoa::appkit::{
     NSPasteboard, NSView, NSWindow, NSWindowStyleMask,
 };
 use cocoa::base::{id, nil, BOOL, NO, YES};
-use cocoa::foundation::{NSAutoreleasePool, NSPoint, NSRect, NSSize, NSString};
+use cocoa::foundation::{NSAutoreleasePool, NSPoint, NSRect, NSSize, NSString, NSUInteger};
 use core_foundation::runloop::{
     CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, __CFRunLoopTimer, kCFRunLoopDefaultMode,
 };
@@ -270,6 +270,8 @@ impl<'a> Window<'a> {
             frame_timer: Cell::new(None),
             window_info: Cell::new(window_info),
             deferred_events: RefCell::default(),
+            is_occluded: Cell::new(false),
+            occlusion_synced: Cell::new(false),
         });
 
         let window_state_ptr = Rc::into_raw(Rc::clone(&window_state));
@@ -364,6 +366,20 @@ pub(super) struct WindowState {
     /// The last known window info for this window.
     pub window_info: Cell<WindowInfo>,
 
+    /// `true` when the window's `NSWindowOcclusionState` reports the view as
+    /// not visible (covered, off-screen, minimized, etc). Set by the
+    /// `NSWindowDidChangeOcclusionStateNotification` handler in `view.rs`,
+    /// read at the top of `trigger_frame` to short-circuit the 15ms draw
+    /// timer. Without this, the runloop timer fires queue up while the host
+    /// is backgrounded by macOS App Nap and replay in a burst on resume,
+    /// freezing the host's UI thread for seconds while the backlog drains.
+    pub(super) is_occluded: Cell<bool>,
+    /// `false` until the first `trigger_frame` call has synced the occlusion
+    /// state from the attached window. The notification only fires on
+    /// *changes*; if the editor opens into an already-occluded window we'd
+    /// otherwise never start drawing.
+    pub(super) occlusion_synced: Cell<bool>,
+
     /// Events that will be triggered at the end of `window_handler`'s borrow.
     deferred_events: RefCell<VecDeque<Event>>,
 }
@@ -408,6 +424,34 @@ impl WindowState {
     }
 
     pub(super) fn trigger_frame(&self) {
+        // Sync occlusion state on the very first frame, since
+        // `NSWindowDidChangeOcclusionStateNotification` only fires on changes.
+        // If the editor opens into an already-occluded window we'd otherwise
+        // sit stuck at the default `false` and draw a hidden surface forever.
+        if !self.occlusion_synced.get() {
+            unsafe {
+                let ns_view = self.window_inner.ns_view;
+                let ns_window: id = msg_send![ns_view, window];
+                if ns_window != nil {
+                    // 1 << 1 = NSWindowOcclusionStateVisible
+                    let state_bits: NSUInteger = msg_send![ns_window, occlusionState];
+                    let visible = (state_bits & (1 << 1)) != 0;
+                    self.is_occluded.set(!visible);
+                    self.occlusion_synced.set(true);
+                }
+                // If ns_window is still nil (view not yet attached), leave
+                // `occlusion_synced` false and try again on the next tick.
+            }
+        }
+
+        // Skip painting entirely while the window is occluded. This stops the
+        // 15ms CFRunLoop timer from queueing draws into Metal's command queue
+        // when macOS App Nap throttles our process; without this, those
+        // queued draws all replay on resume and freeze the host UI thread.
+        if self.is_occluded.get() {
+            return;
+        }
+
         let mut window = crate::Window::new(Window { inner: &self.window_inner });
         let mut window_handler = self.window_handler.borrow_mut();
         window_handler.on_frame(&mut window);
