@@ -552,7 +552,8 @@ extern "C" fn handle_notification(this: &Object, _cmd: Sel, notification: id) {
         // Occlusion state changed. Update the flag read by `trigger_frame`
         // so the 15ms timer skips painting when the window is hidden /
         // covered, preventing draw-call backlogs under macOS App Nap.
-        let is_occlusion: BOOL = msg_send![name, isEqualToString: NSWindowDidChangeOcclusionStateNotification];
+        let is_occlusion: BOOL =
+            msg_send![name, isEqualToString: NSWindowDidChangeOcclusionStateNotification];
         if is_occlusion == YES {
             // 1 << 1 == NSWindowOcclusionStateVisible
             let state_bits: NSUInteger = msg_send![window, occlusionState];
