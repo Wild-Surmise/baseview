@@ -163,6 +163,7 @@ pub struct BaseviewWindow {
 
     // Things not directly used, but kept so their Drop impl runs when the window is destroyed
     _parent_handle: ParentHandle,
+    host_parent: HWND,
     _keyboard_hook: Cell<Option<KeyboardHookHandle>>,
     _drop_target: Cell<Option<ComObject<DropTarget>>>,
 
@@ -175,7 +176,7 @@ impl WindowImpl for BaseviewWindow {
         let hwnd = window.as_raw();
         let window_state = &self.window_state;
 
-        self._keyboard_hook.set(Some(hook::init_keyboard_hook(hwnd)));
+        self._keyboard_hook.set(Some(hook::init_keyboard_hook(hwnd, self.host_parent)));
 
         unsafe {
             // Only works on Windows 10 unfortunately.
@@ -457,20 +458,24 @@ unsafe fn wnd_proc_inner(
             // Some(0)
             Some(DefWindowProcW(hwnd, msg, wparam, lparam))
         }
-        WM_CHAR | WM_SYSCHAR | WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP
-        | WM_INPUTLANGCHANGE => {
+        WM_CHAR | WM_SYSCHAR | WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let opt_event =
                 window_state.keyboard_state.borrow_mut().process_message(hwnd, msg, wparam, lparam);
 
             if let Some(event) = opt_event {
-                window_state.handle_event(Event::Keyboard(event));
+                let status = window_state.handle_event(Event::Keyboard(event));
+
+                return match status {
+                    EventStatus::Ignored => None,
+                    _ => Some(1),
+                };
             }
 
-            if msg != WM_SYSKEYDOWN {
-                Some(0)
-            } else {
-                None
-            }
+            Some(1)
+        }
+        WM_INPUTLANGCHANGE => {
+            window_state.keyboard_state.borrow_mut().process_message(hwnd, msg, wparam, lparam);
+            None
         }
         WM_SETFOCUS => {
             window_state.handle_event(Event::Window(WindowEvent::Focused));
@@ -903,6 +908,7 @@ impl Window<'_> {
                 handler_builder: Cell::new(Some(Box::new(|w| Box::new(build(w))))),
 
                 _parent_handle: parent_handle,
+                host_parent: if parented { parent } else { null_mut() },
                 _drop_target: None.into(),
                 _keyboard_hook: None.into(),
 

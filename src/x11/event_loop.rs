@@ -1,8 +1,8 @@
 use crate::x11::keyboard::{convert_key_press_event, convert_key_release_event, key_mods};
 use crate::x11::{ParentHandle, Window, WindowInner};
 use crate::{
-    Event, MouseButton, MouseEvent, PhyPoint, PhySize, ScrollDelta, WindowEvent, WindowHandler,
-    WindowInfo,
+    Event, EventStatus, MouseButton, MouseEvent, PhyPoint, PhySize, ScrollDelta, WindowEvent,
+    WindowHandler, WindowInfo,
 };
 use std::error::Error;
 use std::os::fd::AsRawFd;
@@ -258,11 +258,17 @@ impl EventLoop {
             // keys
             ////
             XEvent::KeyPress(event) => {
-                self.handle_event(Event::Keyboard(convert_key_press_event(&event)));
+                let status = self.handle_event(Event::Keyboard(convert_key_press_event(&event)));
+                if status == EventStatus::Ignored {
+                    self.window.forward_key_press(event);
+                }
             }
 
             XEvent::KeyRelease(event) => {
-                self.handle_event(Event::Keyboard(convert_key_release_event(&event)));
+                let status = self.handle_event(Event::Keyboard(convert_key_release_event(&event)));
+                if status == EventStatus::Ignored {
+                    self.window.forward_key_release(event);
+                }
             }
 
             XEvent::FocusIn(_) => {
@@ -277,8 +283,8 @@ impl EventLoop {
         }
     }
 
-    fn handle_event(&mut self, event: Event) {
-        self.handler.on_event(&mut crate::Window::new(Window { inner: &self.window }), event);
+    fn handle_event(&mut self, event: Event) -> EventStatus {
+        self.handler.on_event(&mut crate::Window::new(Window { inner: &self.window }), event)
     }
 
     fn handle_close_requested(&mut self) {
