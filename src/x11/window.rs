@@ -14,7 +14,8 @@ use raw_window_handle::{
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateGCAux,
-    CreateWindowAux, EventMask, PropMode, Visualid, Window as XWindow, WindowClass,
+    CreateWindowAux, EventMask, KeyPressEvent, KeyReleaseEvent, PropMode, Visualid,
+    Window as XWindow, WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -98,6 +99,7 @@ pub(crate) struct WindowInner {
 
     pub(crate) xcb_connection: XcbConnection,
     window_id: XWindow,
+    parent_id: Option<XWindow>,
     pub(crate) window_info: WindowInfo,
     visual_id: Visualid,
     mouse_cursor: Cell<MouseCursor>,
@@ -271,6 +273,7 @@ impl<'a> Window<'a> {
         let mut inner = WindowInner {
             xcb_connection,
             window_id,
+            parent_id: parent,
             window_info,
             visual_id: visual_info.visual_id,
             mouse_cursor: Cell::new(MouseCursor::default()),
@@ -345,6 +348,30 @@ impl<'a> Window<'a> {
     #[cfg(feature = "opengl")]
     pub fn gl_context(&self) -> Option<&crate::gl::GlContext> {
         self.inner.gl_context.as_ref()
+    }
+}
+
+impl WindowInner {
+    pub(crate) fn forward_key_press(&self, mut event: KeyPressEvent) {
+        if let Some(parent_id) = self.parent_id {
+            event.event = parent_id;
+            let _ =
+                self.xcb_connection.conn.send_event(false, parent_id, EventMask::KEY_PRESS, event);
+            let _ = self.xcb_connection.conn.flush();
+        }
+    }
+
+    pub(crate) fn forward_key_release(&self, mut event: KeyReleaseEvent) {
+        if let Some(parent_id) = self.parent_id {
+            event.event = parent_id;
+            let _ = self.xcb_connection.conn.send_event(
+                false,
+                parent_id,
+                EventMask::KEY_RELEASE,
+                event,
+            );
+            let _ = self.xcb_connection.conn.flush();
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     ffi::c_int,
     ptr,
     sync::{LazyLock, RwLock},
@@ -33,7 +33,7 @@ pub(crate) struct KeyboardHookHandle(HWNDWrapper);
 #[derive(Default)]
 struct KeyboardHookState {
     hook: Option<HHOOK>,
-    open_windows: HashSet<HWNDWrapper>,
+    open_windows: HashMap<HWNDWrapper, HWNDWrapper>,
 }
 
 #[derive(Hash, PartialEq, Eq, Clone, Copy)]
@@ -56,11 +56,11 @@ impl Drop for KeyboardHookHandle {
 // initialize keyboard hook
 // some DAWs (particularly Ableton) intercept incoming keyboard messages,
 // but we're naughty so we intercept them right back
-pub(crate) fn init_keyboard_hook(hwnd: HWND) -> KeyboardHookHandle {
+pub(crate) fn init_keyboard_hook(hwnd: HWND, parent: HWND) -> KeyboardHookHandle {
     let state = &mut *HOOK_STATE.write().unwrap();
 
     // register hwnd to global window set
-    state.open_windows.insert(HWNDWrapper(hwnd));
+    state.open_windows.insert(HWNDWrapper(hwnd), HWNDWrapper(parent));
 
     if state.hook.is_some() {
         // keyboard hook already exists, just return handle
@@ -122,7 +122,7 @@ unsafe extern "system" fn keyboard_hook_callback(
 // check if `msg` is a keyboard message addressed to a window
 // in KeyboardHookState::open_windows, and intercept it if so
 unsafe fn offer_message_to_baseview(msg: *mut MSG) -> bool {
-    let msg = &*msg;
+    let msg = &mut *msg;
 
     // if this isn't a keyboard message, ignore it
     match msg.message {
@@ -132,10 +132,19 @@ unsafe fn offer_message_to_baseview(msg: *mut MSG) -> bool {
     }
 
     // check if this is one of our windows. if so, intercept it
-    if HOOK_STATE.read().unwrap().open_windows.contains(&HWNDWrapper(msg.hwnd)) {
-        let _ = wnd_proc(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+    if let Some(parent) =
+        HOOK_STATE.read().unwrap().open_windows.get(&HWNDWrapper(msg.hwnd)).copied()
+    {
+        if wnd_proc(msg.hwnd, msg.message, msg.wParam, msg.lParam) != 0 {
+            return true;
+        }
 
-        return true;
+        // A parented editor ignored the event. Redirect the original
+        // message to the host rather than dispatching it to the child a
+        // second time. Parentless Baseview windows keep normal handling.
+        if !parent.0.is_null() {
+            msg.hwnd = parent.0;
+        }
     }
 
     false

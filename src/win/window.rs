@@ -35,8 +35,8 @@ const BV_WINDOW_MUST_CLOSE: UINT = WM_USER + 1;
 
 use crate::win::hook::{self, KeyboardHookHandle};
 use crate::{
-    Event, MouseButton, MouseCursor, MouseEvent, PhyPoint, PhySize, ScrollDelta, Size, WindowEvent,
-    WindowHandler, WindowInfo, WindowOpenOptions, WindowScalePolicy,
+    Event, EventStatus, MouseButton, MouseCursor, MouseEvent, PhyPoint, PhySize, ScrollDelta, Size,
+    WindowEvent, WindowHandler, WindowInfo, WindowOpenOptions, WindowScalePolicy,
 };
 
 use super::cursor::cursor_to_lpcwstr;
@@ -334,27 +334,31 @@ unsafe fn wnd_proc_inner(
             // Some(0)
             Some(DefWindowProcW(hwnd, msg, wparam, lparam))
         }
-        WM_CHAR | WM_SYSCHAR | WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP
-        | WM_INPUTLANGCHANGE => {
+        WM_CHAR | WM_SYSCHAR | WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let mut window = crate::Window::new(window_state.create_window());
 
             let opt_event =
                 window_state.keyboard_state.borrow_mut().process_message(hwnd, msg, wparam, lparam);
 
             if let Some(event) = opt_event {
-                window_state
+                let status = window_state
                     .handler
                     .borrow_mut()
                     .as_mut()
                     .unwrap()
                     .on_event(&mut window, Event::Keyboard(event));
+
+                return match status {
+                    EventStatus::Ignored => None,
+                    _ => Some(1),
+                };
             }
 
-            if msg != WM_SYSKEYDOWN {
-                Some(0)
-            } else {
-                None
-            }
+            Some(1)
+        }
+        WM_INPUTLANGCHANGE => {
+            window_state.keyboard_state.borrow_mut().process_message(hwnd, msg, wparam, lparam);
+            None
         }
         WM_SIZE => {
             let mut window = crate::Window::new(window_state.create_window());
@@ -692,7 +696,8 @@ impl Window<'_> {
             );
             // todo: manage error ^
 
-            let kb_hook = hook::init_keyboard_hook(hwnd);
+            let kb_hook =
+                hook::init_keyboard_hook(hwnd, if parented { parent } else { null_mut() });
 
             #[cfg(feature = "opengl")]
             let gl_context: Option<GlContext> = options.gl_config.map(|gl_config| {
