@@ -131,6 +131,14 @@ unsafe fn offer_message_to_baseview(msg: *mut MSG) -> bool {
     if let Some(parent) =
         HOOK_STATE.read().unwrap().open_windows.get(&HWNDWrapper(msg.hwnd)).copied()
     {
+        // Parentless windows retain Baseview's existing one-shot dispatch.
+        // There is no host window to receive an ignored event, and letting
+        // the original message continue would deliver it to Baseview twice.
+        if parent.0.is_null() {
+            let _ = wnd_proc::<BaseviewWindow>(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+            return true;
+        }
+
         if wnd_proc::<BaseviewWindow>(msg.hwnd, msg.message, msg.wParam, msg.lParam) != 0 {
             return true;
         }
@@ -138,9 +146,7 @@ unsafe fn offer_message_to_baseview(msg: *mut MSG) -> bool {
         // A parented editor ignored the event. Redirect the original
         // message to the host rather than dispatching it to the child a
         // second time. Parentless Baseview windows keep normal handling.
-        if !parent.0.is_null() {
-            msg.hwnd = parent.0;
-        }
+        msg.hwnd = parent.0;
     }
 
     false

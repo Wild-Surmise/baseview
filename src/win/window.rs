@@ -466,7 +466,7 @@ unsafe fn wnd_proc_inner(
                 let status = window_state.handle_event(Event::Keyboard(event));
 
                 return match status {
-                    EventStatus::Ignored => None,
+                    EventStatus::Ignored => Some(0),
                     _ => Some(1),
                 };
             }
